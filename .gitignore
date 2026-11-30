@@ -1,0 +1,26 @@
+# Python
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+*.egg-info/
+build/
+dist/
+
+# Node / n8n
+node_modules/
+.n8n/
+n8n-test/
+stub-requests.jsonl
+execute-output.txt
+
+# Secrets and local settings (never commit real keys)
+.env
+.env.*
+!.env.example
+
+# OS / editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

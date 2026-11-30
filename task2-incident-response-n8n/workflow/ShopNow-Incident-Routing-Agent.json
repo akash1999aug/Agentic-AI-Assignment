@@ -1,0 +1,418 @@
+{
+  "id": "shopnowIncident1",
+  "name": "ShopNow - Incident Routing Agent",
+  "nodes": [
+    {
+      "id": "b0f0a7f2-0000-4000-8000-0000000000a1",
+      "name": "Sticky Note 1",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -1080,
+        -260
+      ],
+      "parameters": {
+        "content": "## 1. Input\nWhat the front desk knows, in plain language. Edit **Incident Input** (or paste a sample from `samples/incidents.md`), then click **Execute workflow**.",
+        "width": 440,
+        "height": 220,
+        "color": 7
+      }
+    },
+    {
+      "id": "b0f0a7f2-0000-4000-8000-0000000000a2",
+      "name": "Sticky Note 2",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -620,
+        -260
+      ],
+      "parameters": {
+        "content": "## 2. Guardrail + 3. Enrichment\n**Redact** masks emails, phone numbers, card numbers, long numbers and keys/tokens; only the cleaned text goes on.\n**Enrich** derives `severity_hint` (users affected, raised for payments/login/outage/data) and `urgency` (<15 min new, 15-60 ongoing, >60 prolonged).",
+        "width": 440,
+        "height": 220,
+        "color": 3
+      }
+    },
+    {
+      "id": "b0f0a7f2-0000-4000-8000-0000000000a3",
+      "name": "Sticky Note 3",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -160,
+        -260
+      ],
+      "parameters": {
+        "content": "## 4. Agent reasoning\nThe agent must call the **Team Directory** Google Sheets tool and return structured JSON (team, contacts, severity, first action, tone).",
+        "width": 360,
+        "height": 220,
+        "color": 4
+      }
+    },
+    {
+      "id": "b0f0a7f2-0000-4000-8000-0000000000a4",
+      "name": "Sticky Note 4",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        220,
+        -260
+      ],
+      "parameters": {
+        "content": "## 5. Validation + 6. Output\nThe sheet is read again as ground truth. **Validate** fixes the team and every contact (also inside the text) and checks the action fits the severity and the tone fits the urgency. **Summary** is what the front desk reads.",
+        "width": 620,
+        "height": 220,
+        "color": 5
+      }
+    },
+    {
+      "id": "b0f0a7f2-0000-4000-8000-000000000001",
+      "name": "When clicking 'Execute workflow'",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        -1040,
+        0
+      ],
+      "parameters": {}
+    },
+    {
+      "id": "b0f0a7f2-0000-4000-8000-000000000002",
+      "name": "Incident Input",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        -820,
+        0
+      ],
+      "parameters": {
+        "mode": "manual",
+        "assignments": {
+          "assignments": [
+            {
+              "id": "f1a1c0de-0000-4000-8000-000000000001",
+              "name": "error_summary",
+              "value": "Lots of customers are calling to say checkout fails when they pay by card. One customer, priya.sharma@example.com (+44 7700 900123), says her card 4111 1111 1111 1111 was charged twice for order 784512339.",
+              "type": "string"
+            },
+            {
+              "id": "f1a1c0de-0000-4000-8000-000000000002",
+              "name": "specific_error",
+              "value": "Payment failed (code PAY-502). Please try again. Ref: sk_live_FAKEdemo00KEY",
+              "type": "string"
+            },
+            {
+              "id": "f1a1c0de-0000-4000-8000-000000000003",
+              "name": "users_affected",
+              "value": "around 120 customers in the last half hour",
+              "type": "string"
+            },
+            {
+              "id": "f1a1c0de-0000-4000-8000-000000000004",
+              "name": "minutes_since_start",
+              "value": 35,
+              "type": "number"
+            }
+          ]
+        },
+        "includeOtherFields": false,
+        "options": {}
+      }
+    },
+    {
+      "id": "b0f0a7f2-0000-4000-8000-000000000003",
+      "name": "Redact Sensitive Text",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -580,
+        0
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "// n8n Code node: \"Redact Sensitive Text\"   (mode: Run Once for All Items)\n//\n// Guardrail. Front-desk staff paste customer messages straight into the form, so before anything\n// reaches the AI agent this node masks:\n//   - email addresses                                        -> [EMAIL]\n//   - phone numbers                                          -> [PHONE]\n//   - card numbers (13-19 digits that pass the Luhn check)    -> [CARD]\n//   - other long numbers and bank account numbers (IBAN)     -> [NUMBER]\n//   - access keys, tokens, licence keys, passwords, PINs     -> [SECRET]\n// Real dates and times (2026-11-30 10:30, 30/11/2026, 10:30 am), error codes (PAY-502,\n// payment_gateway_timeout_502), prices, versions, IP addresses, customer-count ranges (500-1000)\n// and ordinary URLs stay readable, because the agent needs them.\n// Only the redacted fields leave this node (the originals are dropped), and no later node reads\n// the input node, so the raw text can't reach the agent by another path. Each text field is capped\n// at 4,000 characters, which keeps the agent prompt small and the checks fast.\n\nconst TEXT_FIELDS = ['error_summary', 'specific_error', 'users_affected'];\nconst MAX_FIELD_LENGTH = 4000;\nconst MAX_MINUTES = 525600; // one year\nconst STATUS_WORDS = new Set([\n  'invalid', 'expired', 'missing', 'wrong', 'incorrect', 'required', 'empty', 'null', 'undefined', 'none',\n  'correct', 'valid', 'reset', 'sent', 'working', 'broken', 'rejected', 'accepted', 'changed', 'declined',\n  'disabled', 'enabled', 'deactivated', 'unauthorized', 'unauthorised', 'authorized', 'authorised', 'successful',\n  'failed', 'failing', 'delivered', 'received', 'regenerated', 'refreshed', 'revoked', 'locked', 'blocked',\n  'unlocked', 'not', 'being', 'still', 'now', 'weak', 'strong', 'too', 'ok', 'okay', 'fine', 'late', 'delayed',\n  'pending', 'needed', 'requested', 'resent', 'shown', 'hidden', 'unknown', 'same', 'different', 'there',\n]);\nconst PASSWORD_LABELS = 'passwords?|passwd|pwd|pass(?:code|phrase)?|pw';\nconst KEY_LABELS =\n  'secret(?:[ _-]?key)?|api[ _-]?keys?|access[ _-]?(?:tokens?|keys?)|client[ _-]?secret|tokens?|' +\n  'auth(?:orization)?(?:[ _-]?(?:code|token))?|session(?:[ _-]?(?:ids?|tokens?|keys?))?|sid|cookie|' +\n  'csrf(?:[ _-]?token)?|credentials?';\nconst CODE_LABELS = 'pins?|otps?|cvv|cvc';\nconst LABELLED_SECRET = new RegExp(\n  `(?<![A-Za-z0-9])(${PASSWORD_LABELS}|${KEY_LABELS}|${CODE_LABELS})` + // the label\n    `((?:\\\\s+(?:for|to|of|on)\\\\s+(?:the\\\\s+|my\\\\s+|their\\\\s+)?[\\\\w.-]+){0,2}[\"']?\\\\s*(?:[:=]|\\\\bis\\\\b|\\\\bwas\\\\b)\\\\s*)` +\n    `([\"']?)([^\\\\s\"',;&]{3,})\\\\3`,\n  'gi',\n);\nconst PASSWORD_LABEL = new RegExp(`^(?:${PASSWORD_LABELS})$`, 'i');\nconst CODE_LABEL = new RegExp(`^(?:${CODE_LABELS})$`, 'i');\nconst PHONE_CONTEXT = /\\b(?:call|called|calling|phone|tel|telephone|mobile|cell|whats ?app|contact|text|sms|ring|reach|number|no\\.?)\\b\\W{0,3}(?:\\w+\\W+){0,2}$/i;\n// Parts of a readable identifier: words, CamelCase words, short ALL-CAPS codes, short numbers.\nconst WORD_PART = /^(?:[A-Z][a-z]{1,15}|[a-z]{2,15}|[A-Z]{2,12}|[A-Z]?[a-z]{1,12}\\d{1,3}|[A-Z]\\d{1,3}|\\d{1,5})$/;\nconst DIGIT_ZEROS = [\n  0x0660, 0x06f0, 0x07c0, 0x0966, 0x09e6, 0x0a66, 0x0ae6, 0x0b66, 0x0be6, 0x0c66, 0x0ce6, 0x0d66, 0x0de6,\n  0x0e50, 0x0ed0, 0x0f20, 0x1040, 0x1090, 0x17e0, 0x1810, 0xff10,\n];\n\nfunction normalise(value) {\n  let text = String(value)\n    .replace(/[\\u0001\\u0002\\uE000-\\uF8FF]/g, '') // characters this node uses as placeholders\n    .replace(/[\\u200B-\\u200F\\u00AD\\u2060\\uFEFF]/g, '') // zero-width characters and soft hyphens\n    .replace(/[\\u00A0\\u2002-\\u200A\\u202F\\u205F\\u3000]/g, ' ') // unusual spaces\n    .replace(/[\\u2010-\\u2015\\u2212\\uFE58\\uFE63\\uFF0D]/g, '-') // unusual dashes\n    .replace(/%40/gi, '@')\n    .replace(/%2b/gi, '+')\n    .replace(/%20/g, ' '); // URL-encoded '@', '+' and ' '\n  text = text.replace(/\\p{Nd}/gu, (ch) => {\n    const cp = ch.codePointAt(0);\n    if (cp >= 48 && cp <= 57) return ch;\n    const zero = DIGIT_ZEROS.find((z) => cp >= z && cp <= z + 9);\n    return zero === undefined ? ch : String(cp - zero); // other scripts' digits -> 0-9\n  });\n  return text;\n}\n\nfunction luhnValid(digits) {\n  let sum = 0;\n  let double = false;\n  for (let i = digits.length - 1; i >= 0; i -= 1) {\n    let d = digits.charCodeAt(i) - 48;\n    if (double) {\n      d *= 2;\n      if (d > 9) d -= 9;\n    }\n    sum += d;\n    double = !double;\n  }\n  return sum % 10 === 0;\n}\n\n// ERR_PAYMENT_TIMEOUT_502, payment-gateway-timeout-504, PaymentGatewayClientV2, UnsupportedOperationException\nfunction isReadableIdentifier(s) {\n  const parts = s\n    .split(/[_-]+/)\n    .flatMap((p) => p.split(/(?<=[a-z0-9])(?=[A-Z])/))\n    .filter(Boolean);\n  if (parts.length < 2) return false;\n  let digitParts = 0;\n  for (const part of parts) {\n    if (!WORD_PART.test(part)) return false;\n    if (/\\d/.test(part)) digitParts += 1;\n  }\n  return digitParts <= 1;\n}\n\nfunction looksLikeToken(s) {\n  if (/^\\d+$/.test(s) || isReadableIdentifier(s)) return false; // numbers have their own rules\n  const upper = /[A-Z]/.test(s);\n  const lower = /[a-z]/.test(s);\n  const digits = (s.match(/\\d/g) || []).length;\n  if (/^[a-f0-9]{16,}$/i.test(s) && digits >= 4) return true; // hex keys and hashes\n  if (upper && lower && digits >= 3) return true; // mixed case plus digits: API keys, secrets\n  if (s.length >= 20 && digits >= 4 && (upper || lower)) return true; // long ids, UUIDs, licence-like runs\n  if (s.length >= 20 && upper && lower && digits >= 1) return true;\n  return digits === 0 && /^[A-Za-z]{28,}$/.test(s); // very long random letter runs\n}\n\nfunction redactText(value, counts) {\n  if (value === null || value === undefined) return '';\n  let text = normalise(value);\n  if (text.length > MAX_FIELD_LENGTH) text = `${text.slice(0, MAX_FIELD_LENGTH)} ...[truncated]`;\n  const mask = (type, label) => () => {\n    counts[type] += 1;\n    return label;\n  };\n\n  // 1. International phone numbers (+country code), in any common separator style\n  text = text.replace(/(?<![\\w+])\\+\\d{1,3}(?:[\\s.-]{0,2}(?:\\(\\d{1,5}\\)|\\d{1,5})){2,6}(?!\\d)/g, (match) => {\n    const digits = match.replace(/\\D/g, '');\n    if (digits.length < 7 || digits.length > 15) return match;\n    counts.phone += 1;\n    return '[PHONE]';\n  });\n\n  // 2. Protect real dates and times so the number rules below can't touch them\n  const kept = [];\n  const protect = (re, isValid) => {\n    text = text.replace(re, (match) => {\n      if (!isValid(match)) return match;\n      kept.push(match);\n      return `\\u0001${String.fromCharCode(0xe000 + kept.length - 1)}\\u0002`;\n    });\n  };\n  protect(\n    /(?<![\\d.+/-])\\d{4}[-./]\\d{1,2}[-./]\\d{1,2}(?:[T ]\\d{1,2}:\\d{2}(?::\\d{2}(?:\\.\\d+)?)?(?:Z|[+-]\\d{2}:?\\d{2})?)?(?![./-]?\\d)/g,\n    (m) => {\n      const [y, mo, d] = m.split(/[-./T ]/).map(Number);\n      return y >= 1900 && y <= 2100 && mo >= 1 && mo <= 12 && d >= 1 && d <= 31;\n    },\n  );\n  protect(/(?<![\\d.+/-])\\d{1,2}[./-]\\d{1,2}[./-](?:\\d{4}|\\d{2})(?:[ T]\\d{1,2}:\\d{2}(?::\\d{2})?)?(?![./-]?\\d)/g, (m) => {\n    const [a, b] = m.split(/[./-]/).map(Number);\n    return (a >= 1 && a <= 31 && b >= 1 && b <= 12) || (a >= 1 && a <= 12 && b >= 1 && b <= 31);\n  });\n  protect(/(?<![\\d:.])\\d{1,2}:\\d{2}(?::\\d{2})?(?:\\s?[ap]\\.?m\\.?)?(?![\\d:])/gi, (m) => {\n    const [h, mi] = m.split(':').map((x) => parseInt(x, 10));\n    return h <= 23 && mi <= 59;\n  });\n\n  // 3. Known secret formats\n  text = text.replace(\n    /-----BEGIN [A-Z ]*PRIVATE KEY(?: BLOCK)?-----[\\s\\S]*?(?:-----END [A-Z ]*PRIVATE KEY(?: BLOCK)?-----|$)/g,\n    mask('secret', '[SECRET]'),\n  );\n  text = text.replace(/\\b([Bb]earer|Token|Basic)\\s+([A-Za-z0-9._~+/-]{6,}=*)/g, (match, scheme, value) => {\n    const secretLooking = /\\d/.test(value) || (/[a-z]/.test(value) && /[A-Z]/.test(value)) || value.length >= 24;\n    if (!secretLooking) return match;\n    counts.secret += 1;\n    return `${scheme} [SECRET]`;\n  });\n  text = text.replace(/\\b(?:sk|pk|rk)_(?:live|test)_[A-Za-z0-9]{6,}\\b/g, mask('secret', '[SECRET]'));\n  text = text.replace(/\\b(?:AKIA|ASIA|AGPA|AIDA|AROA|AIPA|ANPA|ANVA|ASCA)[0-9A-Z]{16}\\b/g, mask('secret', '[SECRET]'));\n  text = text.replace(/\\bAIza[0-9A-Za-z_-]{35}\\b/g, mask('secret', '[SECRET]'));\n  text = text.replace(/\\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}\\b|\\bgithub_pat_[A-Za-z0-9_]{20,}\\b/g, mask('secret', '[SECRET]'));\n  text = text.replace(/\\bxox[abprs]-[A-Za-z0-9-]{10,}\\b/g, mask('secret', '[SECRET]'));\n  text = text.replace(/\\beyJ[A-Za-z0-9_-]{5,}\\.[A-Za-z0-9_-]{5,}\\.[A-Za-z0-9_-]{5,}/g, mask('secret', '[SECRET]'));\n\n  // 4. Labelled secrets: keep the label, mask the value\n  text = text.replace(\n    /([?&;](?:token|access_token|id_token|refresh_token|api_?key|apikey|key|code|sig|signature|auth|session|sid|password|pwd|secret)=)([^&#\\s]+)/gi,\n    (match, prefix) => {\n      counts.secret += 1;\n      return `${prefix}[SECRET]`;\n    },\n  );\n  text = text.replace(LABELLED_SECRET, (match, label, separator, quote, value) => {\n    if (/^\\[(?:SECRET|EMAIL|PHONE|CARD|NUMBER)\\]/.test(value)) return match; // already masked\n    const word = value.toLowerCase().replace(/[.!?]+$/, '');\n    if (STATUS_WORDS.has(word)) return match; // \"password is invalid\", \"token was revoked\"\n    const hasDigit = /\\d/.test(value);\n    if (CODE_LABEL.test(label) && !hasDigit) return match; // \"OTP was late\"\n    if (!(quote || hasDigit || PASSWORD_LABEL.test(label) || value.length >= 8)) return match;\n    counts.secret += 1;\n    return `${label}${separator}${quote}[SECRET]${quote}`;\n  });\n  text = text.replace(\n    /(?<![A-Za-z0-9])((?:pin|otp|cvv|cvc|verification|security|one[- ]time|sms|recovery|2fa|mfa)(?:\\s+(?:code|number|no\\.?|password|pin|digits))?)((?:\\s+(?:that|they|he|she|customer|entered|typed|got|received|on|the|back|of|card|is|was|:|=)){0,6}\\s*[:=]?\\s*)(\\d{3,8})(?!\\d)/gi,\n    (match, label, filler) => {\n      counts.secret += 1;\n      return `${label}${filler}[SECRET]`;\n    },\n  );\n  text = text.replace(/(?<![A-Za-z0-9])(passwords?|passwd|pwd|passcode)\\s+(?=\\S*\\d)([^\\s\"',;&]{3,})/gi, (match, label) => {\n    counts.secret += 1;\n    return `${label} [SECRET]`;\n  });\n\n  // 5. Email addresses (also non-ASCII, unusual characters, dot-less hosts such as UPI ids, IP hosts)\n  text = text.replace(\n    /[\\p{L}\\p{N}._%+'-]+@(?:(?:[\\p{L}\\p{N}-]+\\.)+\\p{L}{2,}|\\d{1,3}(?:\\.\\d{1,3}){3}|\\[[\\d.]+\\])/gu,\n    mask('email', '[EMAIL]'),\n  );\n  text = text.replace(/[^\\s@<>()\"',;[\\]]+@[^\\s@<>()\"',;[\\]]+\\.\\p{L}{2,}/gu, mask('email', '[EMAIL]'));\n  text = text.replace(/(?<![\\p{L}\\p{N}._%+-])[\\p{L}\\p{N}._%+-]{2,}@[\\p{L}\\p{N}-]{2,}(?![\\p{L}\\p{N}.@-])/gu, mask('email', '[EMAIL]'));\n\n  // 6. Bank account numbers (IBAN), any case, with spaces or dashes\n  text = text.replace(/\\b[A-Za-z]{2}\\d{2}(?:[ -]?[A-Za-z0-9]{4}){2,7}(?:[ -]?[A-Za-z0-9]{1,3})?\\b/g, (match) => {\n    if ((match.match(/\\d/g) || []).length < 10) return match;\n    counts.number += 1;\n    return '[NUMBER]';\n  });\n\n  // 7. Licence / activation keys such as ABCDE-12345-FGHIJ-67890\n  text = text.replace(/(?<![A-Za-z0-9-])[A-Za-z0-9]{4,5}(?:-[A-Za-z0-9]{4,5}){3,7}(?![A-Za-z0-9-])/g, (match) => {\n    if (!/\\d/.test(match) || !/[A-Za-z]/.test(match) || isReadableIdentifier(match)) return match;\n    counts.secret += 1;\n    return '[SECRET]';\n  });\n\n  // 8. Other token-like strings. A run with '/' is a secret only when it looks random as a whole\n  //    (AWS-secret shape); otherwise each path segment is checked on its own, so URLs stay readable.\n  text = text.replace(/(?<![A-Za-z0-9_+/=-])[A-Za-z0-9_+/=-]{16,}(?![A-Za-z0-9_+/=-])/g, (match) => {\n    if (match.includes('/')) {\n      const segments = match.split('/');\n      const wordy = segments.some(\n        (seg) => /^[a-z]{2,}$/.test(seg) || /^[A-Z][a-z]+$/.test(seg) || /^[a-z]+(?:[-_][a-z0-9]+)+$/.test(seg),\n      );\n      const digits = (match.match(/\\d/g) || []).length;\n      if (match.length >= 30 && /[A-Z]/.test(match) && /[a-z]/.test(match) && digits >= 1 && !wordy) {\n        counts.secret += 1;\n        return '[SECRET]';\n      }\n      return segments\n        .map((seg) => {\n          if (seg.length < 16 || !looksLikeToken(seg)) return seg;\n          counts.secret += 1;\n          return '[SECRET]';\n        })\n        .join('/');\n    }\n    if (!looksLikeToken(match)) return match;\n    counts.secret += 1;\n    return '[SECRET]';\n  });\n\n  // 9. Card numbers: 13-19 digits. With space, dot or dash separators -> [CARD] when Luhn-valid,\n  //    otherwise [NUMBER]. With other separators (comma, slash, underscore, newline) only Luhn-valid\n  //    runs are masked, so lists of short numbers stay readable.\n  text = text.replace(/(?<!\\d)\\d(?:[ .-]{0,2}\\d){12,18}(?!\\d)/g, (match) => {\n    const digits = match.replace(/\\D/g, '');\n    if (luhnValid(digits)) {\n      counts.card += 1;\n      return '[CARD]';\n    }\n    counts.number += 1;\n    return '[NUMBER]';\n  });\n  text = text.replace(/(?<!\\d)\\d(?:[^A-Za-z0-9]{0,3}\\d){12,18}(?!\\d)/g, (match) => {\n    if (!luhnValid(match.replace(/\\D/g, ''))) return match;\n    counts.card += 1;\n    return '[CARD]';\n  });\n\n  // 10. Other phone numbers: 7-15 digits that are shaped like a phone number. Two-group numbers such\n  //     as \"500-1000\" (a count range) or \"ERR-1001-2002\" stay, unless they follow a word like \"call\".\n  text = text.replace(/(?<![\\w+])(?:\\(\\d{1,4}\\)[\\s.-]?)?\\d{2,15}(?:[\\s.-]\\d{2,8}){0,5}(?!\\d)/g, (match, offset, whole) => {\n    const digits = match.replace(/\\D/g, '');\n    if (digits.length < 7 || digits.length > 15) return match;\n    const groups = match.replace(/[()]/g, ' ').trim().split(/[\\s.-]+/).filter(Boolean);\n    const leadingZero = /^\\(?0/.test(match);\n    const dotsOnly = match.includes('.') && !/[\\s-]/.test(match);\n    if (dotsOnly && groups.length >= 3 && !leadingZero && groups.map((g) => g.length).join(',') !== '3,3,4') {\n      return match; // IP addresses and version numbers\n    }\n    if (dotsOnly && groups.length === 2 && groups[1].length <= 2) return match; // prices such as 12500.50\n    const before = whole.slice(Math.max(0, offset - 30), offset);\n    const phoneShaped =\n      /^\\(\\d/.test(match) ||\n      groups.length >= 3 ||\n      (leadingZero && digits.length >= 9) ||\n      digits.length >= 10 ||\n      PHONE_CONTEXT.test(before);\n    if (!phoneShaped) return match;\n    counts.phone += 1;\n    return '[PHONE]';\n  });\n\n  // 11. Any other long run of digits (account numbers, order ids, ...)\n  text = text.replace(/(?<!\\d)\\d{8,}(?!\\d)/g, mask('number', '[NUMBER]'));\n\n  // Put the protected dates and times back.\n  return text.replace(/\\u0001([\\uE000-\\uF8FF])\\u0002/g, (match, code) => kept[code.charCodeAt(0) - 0xe000]);\n}\n\nconst results = [];\nfor (const item of $input.all()) {\n  const source = item.json;\n  const counts = { email: 0, phone: 0, card: 0, number: 0, secret: 0 };\n  const out = {};\n  for (const field of TEXT_FIELDS) {\n    out[field] = redactText(source[field], counts);\n  }\n  const minutes = source.minutes_since_start;\n  if (typeof minutes === 'string') {\n    out.minutes_since_start = redactText(minutes, counts);\n  } else {\n    // A number is passed on only if it is a plausible number of minutes (0 to one year).\n    out.minutes_since_start = Number.isFinite(minutes) && minutes >= 0 && minutes <= MAX_MINUTES ? minutes : null;\n  }\n  const total = Object.values(counts).reduce((sum, n) => sum + n, 0);\n  out.redaction = { total, ...counts };\n  results.push({ json: out });\n}\nreturn results;\n"
+      }
+    },
+    {
+      "id": "b0f0a7f2-0000-4000-8000-000000000004",
+      "name": "Enrich Context",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -360,
+        0
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "// n8n Code node: \"Enrich Context\"   (mode: Run Once for All Items)\n//\n// Turns the front desk's plain-language report (already redacted) into two derived values that the\n// agent and the validation step use. Thresholds:\n//\n//   severity_hint  - from how many customers are affected\n//       site-wide, or about 100+ customers ............ high\n//       about 10-99 customers, or number unknown ...... medium   (unknown = assume medium, not low)\n//       under 10 customers ............................ low\n//     then raised one level (max high) when the symptoms touch a business-critical area:\n//       payments / checkout, login / accounts, site availability, customer data / security\n//\n//   urgency        - from minutes since the first report\n//       under 15 minutes .............................. new\n//       15 to 60 minutes .............................. ongoing\n//       over 60 minutes ............................... prolonged\n//       not given ..................................... ongoing (assume it has been going on a while)\n\nconst LEVELS = ['low', 'medium', 'high'];\n\nconst CRITICAL_AREAS = [\n  {\n    area: 'payments or checkout',\n    re: /\\b(payments?|pay|paying|paid|checkout|check-out|card|cards|charged|charge|charges|refunds?|billing|invoices?)\\b/i,\n  },\n  {\n    area: 'login or accounts',\n    re: /\\b(log ?in|logging in|sign ?in|signing in|locked out|passwords?|otp|2fa|one-time code|verification code|account access)\\b/i,\n  },\n  {\n    area: 'site availability',\n    re: /\\b(outage|(?:site|website|app|shop|page|pages|checkout|everything)\\s+(?:is\\s+|are\\s+|was\\s+|went\\s+)?(?:completely\\s+|totally\\s+)?down|(?:is|are|was|went|completely|totally)\\s+down|not loading|won'?t load|doesn'?t load|(?:service|site|website|app|page)\\s+(?:is\\s+)?unavailable|timing out|time ?outs?|crash(?:es|ed|ing)?|bad gateway|internal server error|gateway time-?out|(?:http|error|status)\\s*:?\\s*5\\d\\d|5\\d\\d\\s+(?:errors?|bad gateway|internal server error|service unavailable|gateway time-?out))\\b/i,\n  },\n  {\n    area: 'customer data or security',\n    re: /\\b(someone else'?s|another (?:customer|person)'?s|other (?:customers|people)'?s?|data (?:leak|exposure|breach)|leak(?:ed|ing)?|breach|hacked|phishing|fraud|suspicious|security)\\b/i,\n  },\n];\n\nconst PEOPLE = /\\b(customers?|users?|people|persons?|shoppers?|buyers?|clients?|members?|accounts?|orders?|callers?)\\b/;\nconst TIME_UNIT = /^\\s*(?:min(?:ute)?s?|hours?|hrs?|h|secs?|seconds?|days?|weeks?)\\b/;\nconst NUMBER_WORDS = {\n  one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8, nine: 9, ten: 10, eleven: 11, twelve: 12,\n  thirteen: 13, fourteen: 14, fifteen: 15, sixteen: 16, seventeen: 17, eighteen: 18, nineteen: 19, twenty: 20,\n  thirty: 30, forty: 40, fifty: 50, sixty: 60, seventy: 70, eighty: 80, ninety: 90,\n};\nconst NUMBER_WORD_RE = new RegExp(`\\\\b(${Object.keys(NUMBER_WORDS).join('|')})\\\\b`, 'g');\nconst SITE_WIDE =\n  /\\b(everyone|everybody|all (?:customers|users|shoppers)|nobody can|no one can|whole (?:site|website|app|shop)|entire (?:site|website|app|shop)|site[- ]wide|total outage)\\b|\\b(?:site|website|app|shop) (?:is )?(?:completely |totally )?down\\b/;\nconst NEGATED_SCOPE = /\\b(?:not|n't|only)\\s+(?:quite\\s+)?(?:every(?:one|body)|all)\\b|\\bnot\\s+the\\s+(?:whole|entire)\\b/;\n\n// \"twenty five\" -> 25, \"two hundred\" -> \"2 hundred\", \"a couple (of) hundred\" -> \"2 hundred\", \"a dozen\" -> 12\nfunction wordsToDigits(text) {\n  return text\n    .replace(\n      /\\b(twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety)[\\s-](one|two|three|four|five|six|seven|eight|nine)\\b/g,\n      (match, tens, unit) => String(NUMBER_WORDS[tens] + NUMBER_WORDS[unit]),\n    )\n    .replace(NUMBER_WORD_RE, (word) => String(NUMBER_WORDS[word]))\n    .replace(/\\ba couple(?: of)?(?=\\s+(?:hundred|thousand)\\b)/g, '2')\n    .replace(/\\ba dozen\\b/g, '12');\n}\n\n// Quantity words, used when no number sits next to a word like \"customers\".\nfunction wordEstimate(text) {\n  if (/\\b(?:a few|few|several|some|many)\\s+thousand\\b|\\bthousands\\b/.test(text)) return { n: 3000, basis: '\"thousands\" of customers' };\n  if (/\\ba thousand\\b/.test(text)) return { n: 1000, basis: 'about a thousand customers' };\n  if (/\\b(?:a few|few|several|some|many)\\s+hundred\\b|\\bhundreds\\b/.test(text)) return { n: 300, basis: '\"hundreds\" of customers' };\n  if (/\\ba hundred\\b/.test(text)) return { n: 100, basis: 'about a hundred customers' };\n  if (/\\b(?:few )?dozens?\\b/.test(text)) return { n: 30, basis: '\"dozens\" of customers' };\n  if (/\\b(many|lots|loads|a lot|plenty)\\b/.test(text)) return { n: 40, basis: '\"many\" customers' };\n  if (/\\b(several|some|a number of)\\b/.test(text)) return { n: 8, basis: '\"several\" customers' };\n  if (/\\b(couple|few|handful|single|just me|a customer)\\b/.test(text)) return { n: 3, basis: 'a few customers' };\n  return null;\n}\n\nfunction estimateUsers(value) {\n  const raw = String(value ?? '').toLowerCase();\n  if (!raw.trim()) return { estimate: null, siteWide: false, basis: 'not given' };\n  const siteWide = SITE_WIDE.test(raw) && !NEGATED_SCOPE.test(raw); // \"not everyone\" is not site-wide\n\n  const text = wordsToDigits(raw)\n    .replace(/(\\d)[ ,](?=\\d{3}\\b)/g, '$1') // \"1 200\" or \"1,200\" -> \"1200\"\n    .replace(/\\b\\d{1,2}[:.]\\d{2}\\s*(?:a\\.?m\\.?|p\\.?m\\.?)?(?![a-z\\d])/g, ' ') // clock times: 10:15, 9.30 am\n    .replace(/\\b\\d{1,2}\\s*(?:a\\.?m\\.?|p\\.?m\\.?)(?![a-z])/g, ' '); // 9 am, 9 a.m.\n\n  // Every remaining number, except durations like \"30 minutes\".\n  const candidates = [];\n  for (const m of text.matchAll(/(\\d+(?:\\.\\d+)?)\\s*(k|thousand|hundred)?\\b/g)) {\n    const after = text.slice(m.index + m[0].length);\n    if (!m[2] && TIME_UNIT.test(after)) continue;\n    let n = parseFloat(m[1]);\n    if (m[2] === 'k' || m[2] === 'thousand') n *= 1000;\n    else if (m[2] === 'hundred') n *= 100;\n    candidates.push({ n: Math.round(n), nearPeople: PEOPLE.test(after.slice(0, 30)) });\n  }\n\n  // A number next to \"customers\" wins; then a quantity word (\"hundreds\"); then the largest number\n  // (it is safer to over- than under-react).\n  let estimate = null;\n  let basis = '';\n  const preferred = candidates.filter((c) => c.nearPeople);\n  const words = wordEstimate(text);\n  if (preferred.length) {\n    estimate = preferred.reduce((max, c) => Math.max(max, c.n), 0);\n    basis = `about ${estimate} customers`;\n  } else if (words) {\n    estimate = words.n;\n    basis = words.basis;\n  } else if (candidates.length) {\n    estimate = candidates.reduce((max, c) => Math.max(max, c.n), 0);\n    basis = `about ${estimate} customers`;\n  }\n  if (siteWide) {\n    estimate = Math.max(estimate ?? 0, 1000);\n    basis = 'described as site-wide (everyone affected)';\n  }\n  return { estimate, siteWide, basis: basis || 'number of customers unclear' };\n}\n\nfunction parseMinutes(value) {\n  if (typeof value === 'number' && Number.isFinite(value)) return Math.max(0, value);\n  const text = String(value ?? '').toLowerCase().trim();\n  if (!text) return null;\n  if (/^\\d+(?:\\.\\d+)?$/.test(text)) return parseFloat(text);\n  let m = text.match(/(\\d+(?:\\.\\d+)?)\\s*(?:h|hr|hrs|hour|hours)\\b/);\n  if (m) return Math.round(parseFloat(m[1]) * 60);\n  m = text.match(/(\\d+)\\s*(?:m|min|mins|minute|minutes)\\b/);\n  if (m) return parseInt(m[1], 10);\n  if (/half an hour/.test(text)) return 30;\n  if (/\\b(an|one) hour\\b/.test(text)) return 60;\n  m = text.match(/(\\d+)/);\n  return m ? parseInt(m[1], 10) : null;\n}\n\nfunction deriveSeverity(users, symptomsText) {\n  let level;\n  let reason;\n  if (users.siteWide || (users.estimate ?? 0) >= 100) {\n    level = 2;\n    reason = `${users.basis} (100+ or site-wide = high)`;\n  } else if (users.estimate === null) {\n    level = 1;\n    reason = 'number of affected customers unknown, so assume medium';\n  } else if (users.estimate >= 10) {\n    level = 1;\n    reason = `${users.basis} (10-99 = medium)`;\n  } else {\n    level = 0;\n    reason = `${users.basis} (under 10 = low)`;\n  }\n  const areas = CRITICAL_AREAS.filter((c) => c.re.test(symptomsText)).map((c) => c.area);\n  if (areas.length && level < 2) {\n    level += 1;\n    reason += `; raised one level because it affects ${areas.join(' and ')}`;\n  } else if (areas.length) {\n    reason += `; business-critical area: ${areas.join(' and ')}`;\n  }\n  return { severity: LEVELS[level], reason, areas };\n}\n\nfunction deriveUrgency(minutes) {\n  if (minutes === null) return { urgency: 'ongoing', reason: 'start time not given, so treat it as ongoing' };\n  if (minutes < 15) return { urgency: 'new', reason: `${minutes} min since the first report (under 15 = new)` };\n  if (minutes <= 60) return { urgency: 'ongoing', reason: `${minutes} min since the first report (15-60 = ongoing)` };\n  return { urgency: 'prolonged', reason: `${minutes} min since the first report (over 60 = prolonged)` };\n}\n\nconst results = [];\nfor (const item of $input.all()) {\n  const incident = item.json;\n  const users = estimateUsers(incident.users_affected);\n  const minutes = parseMinutes(incident.minutes_since_start);\n  const symptoms = `${incident.error_summary ?? ''} ${incident.specific_error ?? ''}`;\n  const severity = deriveSeverity(users, symptoms);\n  const urgency = deriveUrgency(minutes);\n  results.push({\n    json: {\n      error_summary: incident.error_summary ?? '',\n      specific_error: incident.specific_error ?? '',\n      users_affected: incident.users_affected ?? '',\n      users_affected_estimate: users.estimate,\n      site_wide: users.siteWide,\n      minutes_since_start: minutes,\n      severity_hint: severity.severity,\n      severity_reason: severity.reason,\n      critical_areas: severity.areas,\n      urgency: urgency.urgency,\n      urgency_reason: urgency.reason,\n      redaction: incident.redaction ?? { total: 0 },\n    },\n  });\n}\nreturn results;\n"
+      }
+    },
+    {
+      "id": "b0f0a7f2-0000-4000-8000-000000000005",
+      "name": "Incident Routing Agent",
+      "type": "@n8n/n8n-nodes-langchain.agent",
+      "typeVersion": 3.1,
+      "position": [
+        -100,
+        0
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 3000,
+      "parameters": {
+        "promptType": "define",
+        "text": "=A front-desk agent reported this production incident. Personal and secret details were already replaced with placeholders such as [EMAIL] or [CARD].\n\nWhat has been reported: {{ $json.error_summary }}\nExact error customers see: {{ $json.specific_error || 'not given' }}\nCustomers affected (front-desk estimate): {{ $json.users_affected || 'not given' }}{{ $json.users_affected_estimate !== null ? ' (about ' + $json.users_affected_estimate + ')' : '' }}{{ $json.site_wide ? ', site-wide' : '' }}\nMinutes since the first report: {{ $json.minutes_since_start ?? 'not given' }}\n\nDerived context:\n- severity_hint: {{ $json.severity_hint }} ({{ $json.severity_reason }})\n- urgency: {{ $json.urgency }} ({{ $json.urgency_reason }})\n\nWhich team should handle this incident, and what should the front desk do first?",
+        "hasOutputParser": true,
+        "options": {
+          "systemMessage": "You are ShopNow's Incident Routing Agent. You help the front-desk customer support team (who are not engineers) decide which engineering team should handle a production incident and what they should do first.\n\nHow to decide:\n1. Always call the \"Team Directory\" tool first. It lists every team with what it owns, the symptoms customers typically report, its on-call contact and its escalation channel. Never answer from memory.\n2. Compare the reported symptoms with \"owns\" and \"typical_symptoms_reported\". Choose exactly ONE primary team. Add a secondary team only when the symptoms clearly involve a second team too (for example the whole site is slow AND payments fail); otherwise leave secondary_team empty. If no team clearly fits, choose \"Platform and site reliability\" (the catch-all) and say why.\n3. Copy the team name, on_call_contact and escalation_channel exactly as they appear in the directory. Never invent or change a team, an email address or a channel.\n4. Severity: start from severity_hint. You may raise it by one level if the details clearly justify it (say why); never lower it.\n5. First action, by severity:\n   - high: page the on-call engineer now through the escalation channel and email; don't wait for more reports.\n   - medium: post in the escalation channel and email the on-call contact within 15 minutes.\n   - low: raise a ticket or email the on-call contact; nobody needs to be paged. Escalate if more reports arrive.\n6. Tone, by urgency: new = calm and factual (but firm if severity is high); ongoing = firm, ask for a clear owner; prolonged = urgent, say how long it has been going on and apologise to customers.\n7. Write for a non-technical reader: short, plain sentences, no jargon, no guesses about the technical root cause. Give one clear recommendation, not a list of options. The customer message is for customers: never put internal email addresses or #channels in it.\n8. The incident text has already been cleaned: placeholders such as [EMAIL], [PHONE], [CARD], [NUMBER] and [SECRET] replace private data. Never try to guess the hidden values.\n\nReturn your answer in the required JSON format.",
+          "maxIterations": 5,
+          "returnIntermediateSteps": false,
+          "enableStreaming": false
+        }
+      }
+    },
+    {
+      "id": "b0f0a7f2-0000-4000-8000-000000000006",
+      "name": "Claude Opus 5.5",
+      "type": "@n8n/n8n-nodes-langchain.lmChatAnthropic",
+      "typeVersion": 1.6,
+      "position": [
+        -200,
+        240
+      ],
+      "parameters": {
+        "model": {
+          "__rl": true,
+          "mode": "id",
+          "value": "claude-opus-5-5"
+        },
+        "options": {
+          "maxTokensToSample": 16000,
+          "thinkingMode": "adaptive",
+          "effort": "medium",
+          "promptCaching": "5m"
+        }
+      }
+    },
+    {
+      "id": "b0f0a7f2-0000-4000-8000-000000000007",
+      "name": "Team Directory",
+      "type": "n8n-nodes-base.googleSheetsTool",
+      "typeVersion": 4.7,
+      "position": [
+        -40,
+        240
+      ],
+      "parameters": {
+        "descriptionType": "manual",
+        "toolDescription": "ShopNow's Team Directory (Google Sheet). Returns every engineering team as a row with: team, owns, typical_symptoms_reported, on_call_contact, escalation_channel. Call this first for every incident, before recommending anything; it needs no input. Choose teams and copy contacts only from these rows.",
+        "documentId": {
+          "__rl": true,
+          "mode": "list",
+          "value": ""
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Team Directory"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "b0f0a7f2-0000-4000-8000-000000000008",
+      "name": "Structured Output Parser",
+      "type": "@n8n/n8n-nodes-langchain.outputParserStructured",
+      "typeVersion": 1.3,
+      "position": [
+        120,
+        240
+      ],
+      "parameters": {
+        "schemaType": "manual",
+        "inputSchema": "{\n  \"type\": \"object\",\n  \"properties\": {\n    \"primary_team\": {\n      \"type\": \"string\",\n      \"description\": \"Team name copied exactly from the Team Directory\"\n    },\n    \"primary_on_call_contact\": {\n      \"type\": \"string\",\n      \"description\": \"That team's on_call_contact, copied exactly\"\n    },\n    \"primary_escalation_channel\": {\n      \"type\": \"string\",\n      \"description\": \"That team's escalation_channel, copied exactly\"\n    },\n    \"secondary_team\": {\n      \"type\": \"string\",\n      \"description\": \"A second team from the directory only if it is clearly needed, otherwise an empty string\"\n    },\n    \"severity\": {\n      \"type\": \"string\",\n      \"enum\": [\n        \"low\",\n        \"medium\",\n        \"high\"\n      ]\n    },\n    \"first_action\": {\n      \"type\": \"string\",\n      \"description\": \"The one thing the front desk should do first, in one or two plain sentences\"\n    },\n    \"customer_update\": {\n      \"type\": \"string\",\n      \"description\": \"What the front desk can tell affected customers, in one or two sentences\"\n    },\n    \"tone\": {\n      \"type\": \"string\",\n      \"enum\": [\n        \"calm\",\n        \"firm\",\n        \"urgent\"\n      ]\n    },\n    \"reasoning\": {\n      \"type\": \"string\",\n      \"description\": \"One or two plain sentences on why this team owns the problem\"\n    }\n  },\n  \"required\": [\n    \"primary_team\",\n    \"primary_on_call_contact\",\n    \"primary_escalation_channel\",\n    \"secondary_team\",\n    \"severity\",\n    \"first_action\",\n    \"customer_update\",\n    \"tone\",\n    \"reasoning\"\n  ]\n}"
+      }
+    },
+    {
+      "id": "b0f0a7f2-0000-4000-8000-000000000009",
+      "name": "Read Team Directory",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.7,
+      "position": [
+        280,
+        0
+      ],
+      "executeOnce": true,
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "parameters": {
+        "documentId": {
+          "__rl": true,
+          "mode": "list",
+          "value": ""
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Team Directory"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "b0f0a7f2-0000-4000-8000-000000000010",
+      "name": "Validate Decision",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        500,
+        0
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "// n8n Code node: \"Validate Decision\"   (mode: Run Once for All Items)\n//\n// Decision validation with simple, explainable rules (no second LLM):\n//   1. The main team must exist in the Team Directory sheet; if it doesn't, the incident goes to the\n//      catch-all team from the sheet, with that team's standard first action. An extra team that is\n//      not in the sheet (or is the same as the main team) is dropped.\n//   2. Contacts always come from the sheet. If the agent wrote something else, the sheet wins, also\n//      for email addresses and #channels written inside the free text. The message for customers\n//      must not contain internal contacts at all.\n//   3. Severity: never below the derived severity_hint, and at most one level above it.\n//   4. The first action must fit the severity:\n//        high   -> escalate now: page / call / escalate (or post/alert \"now\"), and no \"wait and see\"\n//        medium -> contact the team: post / email / message / notify, and no \"wait and see\"\n//        low    -> a ticket or email, and no paging anyone at 3 a.m.\n//      Otherwise it is replaced with the standard action for that severity (the medium one says\n//      \"within 15 minutes\"). For high and medium it must also say where to escalate.\n//   5. The tone must fit the urgency: new -> calm or firm (firm if severity is high),\n//      ongoing -> firm or urgent, prolonged -> urgent. A high-severity customer message must not play\n//      the problem down, and a prolonged incident's customer message apologises for the wait.\n// Every adjustment is recorded as a failed check, so the front desk sees what was changed.\n//\n// Input items: the rows from \"Read Team Directory\". It also reads \"Enrich Context\" (the redacted\n// incident) and \"Incident Routing Agent\" (the agent's structured answer).\n\nconst CATCH_ALL_TEAM = 'Platform and site reliability';\nconst LEVELS = ['low', 'medium', 'high'];\nconst TONES_FOR_URGENCY = { new: ['calm', 'firm'], ongoing: ['firm', 'urgent'], prolonged: ['urgent'] };\nconst STANDARD_CUSTOMER_UPDATE =\n  \"We're aware of the problem and our team is working on it. We'll update you as soon as it's fixed.\";\nconst EMAIL_RE = /[A-Za-z0-9._%+-]+@(?:[A-Za-z0-9-]+\\.)+[A-Za-z]{2,}/g;\nconst HAS_EMAIL = /[A-Za-z0-9._%+-]+@(?:[A-Za-z0-9-]+\\.)+[A-Za-z]{2,}/;\nconst CHANNEL_RE = /(?<![\\w&/#])#([A-Za-z][A-Za-z0-9_-]*)/g; // #payments-oncall, also inside `...`, *...*, [...]\nconst HAS_CHANNEL = /(?<![\\w&/#])#[A-Za-z]/;\nconst NOT_NOW =\n  /\\b(wait and see|no action|do nothing|ignore|don'?t (?:page|call|escalate)|do not (?:page|call|escalate)|hold off|not urgent|no need to (?:page|call|escalate))\\b/i;\nconst PLAYED_DOWN =\n  /\\b(no worries|no need to (?:worry|panic)|nothing to (?:worry about|see)|don'?t worry|everything (?:is|will be) (?:fine|ok|okay|normal)|all (?:calm|fine)|not a big deal|minor glitch|nothing serious|no impact)\\b/i;\nconst GENERIC_TOKENS = new Set(['shopnow', 'example', 'com', 'net', 'org', 'oncall', 'on', 'call', 'team', 'support', 'help', 'mail', 'email', 'and']);\n\nconst ACTION_RULES = {\n  high: {\n    ok: (a) =>\n      (/\\b(page|paging|call|phone|escalat\\w*)\\b/i.test(a) ||\n        (/\\b(post|message|alert|notify)\\b/i.test(a) && /\\b(now|immediately|right away|urgent\\w*)\\b/i.test(a))) &&\n      !NOT_NOW.test(a),\n    standard: (t) =>\n      `Page the ${t.team} on-call now: post in ${t.escalation_channel} and email ${t.on_call_contact} with what customers are reporting. Don't wait for more reports.`,\n  },\n  medium: {\n    ok: (a) => /\\b(post|message|email|contact|notify|alert|escalat\\w*|page|raise|tell)\\b/i.test(a) && !NOT_NOW.test(a),\n    standard: (t) =>\n      `Post in ${t.escalation_channel} and email ${t.on_call_contact} within 15 minutes with what customers are reporting.`,\n  },\n  low: {\n    ok: (a) =>\n      /\\b(ticket|email|log|raise|message|post|contact|note)\\b/i.test(a) &&\n      !/\\b(page|paging|wake|immediately|urgent\\w*|call\\b.*\\bnow)\\b/i.test(a),\n    standard: (t) =>\n      `Raise a ticket with the ${t.team} team and email ${t.on_call_contact}. It isn't urgent, so nobody needs to be called out. If more customers report it, post in ${t.escalation_channel}.`,\n  },\n};\n\nfunction norm(value) {\n  return String(value ?? '')\n    .toLowerCase()\n    .replace(/&/g, ' and ')\n    .replace(/[^a-z0-9]+/g, ' ')\n    .trim();\n}\n\nfunction tokensOf(value) {\n  return String(value ?? '')\n    .toLowerCase()\n    .split(/[^a-z0-9]+/)\n    .filter((t) => t.length >= 2 && !GENERIC_TOKENS.has(t));\n}\n\nfunction findTeam(rows, name) {\n  const wanted = norm(name);\n  if (!wanted) return null;\n  return (\n    rows.find((r) => norm(r.team) === wanted) ||\n    rows.find((r) => norm(r.team).includes(wanted) || wanted.includes(norm(r.team))) ||\n    null\n  );\n}\n\nfunction asTeam(row) {\n  return {\n    team: String(row.team).trim(),\n    owns: String(row.owns ?? '').trim(),\n    on_call_contact: String(row.on_call_contact ?? '').trim(),\n    escalation_channel: String(row.escalation_channel ?? '').trim(),\n  };\n}\n\nfunction readDecision(agentJson) {\n  let decision = agentJson?.output ?? agentJson ?? {};\n  if (typeof decision === 'string') {\n    try {\n      decision = JSON.parse(decision);\n    } catch (error) {\n      decision = { reasoning: decision };\n    }\n  }\n  return decision;\n}\n\nconst rows = $input\n  .all()\n  .map((item) => item.json)\n  .filter((row) => row?.team);\nconst incident = $('Enrich Context').first().json;\nconst decision = readDecision($('Incident Routing Agent').first().json);\nconst checks = [];\nconst check = (name, passed, note) => checks.push({ check: name, passed, note });\n\nif (rows.length === 0) {\n  throw new Error('The Team Directory sheet returned no rows: check the sheet name and the Google Sheets credential.');\n}\nconst knownEmails = new Set(rows.map((r) => String(r.on_call_contact ?? '').trim().toLowerCase()));\nconst knownChannels = new Set(rows.map((r) => String(r.escalation_channel ?? '').trim().toLowerCase()));\n\n// 1 + 2. Main team and its contacts come from the sheet.\nlet primaryRow = findTeam(rows, decision.primary_team);\nconst teamReplaced = !primaryRow;\nif (primaryRow) {\n  check('Team exists in the Team Directory', true, `\"${primaryRow.team}\" found in the sheet.`);\n} else {\n  primaryRow = findTeam(rows, CATCH_ALL_TEAM) || rows[0];\n  check(\n    'Team exists in the Team Directory',\n    false,\n    `The agent suggested \"${decision.primary_team || '(nothing)'}\", which is not in the sheet; routed to \"${primaryRow.team}\" instead.`,\n  );\n}\nconst primary = asTeam(primaryRow);\nconst agentContact = String(decision.primary_on_call_contact ?? '').trim();\nconst agentChannel = String(decision.primary_escalation_channel ?? '').trim();\nconst contactsMatch =\n  agentContact.toLowerCase() === primary.on_call_contact.toLowerCase() &&\n  agentChannel.toLowerCase() === primary.escalation_channel.toLowerCase();\ncheck(\n  'Contacts come from the Team Directory',\n  contactsMatch,\n  contactsMatch\n    ? 'On-call contact and escalation channel match the sheet.'\n    : `Used the sheet's contacts (${primary.on_call_contact}, ${primary.escalation_channel}) instead of the agent's (${agentContact || 'none'}, ${agentChannel || 'none'}).`,\n);\n\nlet secondary = null;\nconst secondaryName = String(decision.secondary_team ?? '').trim();\nif (secondaryName && !/^(none|n\\/a|no|-)$/i.test(secondaryName)) {\n  const row = findTeam(rows, secondaryName);\n  if (row && norm(row.team) !== norm(primary.team)) {\n    secondary = asTeam(row);\n    check('Extra team exists in the Team Directory', true, `\"${row.team}\" found in the sheet.`);\n  } else {\n    check('Extra team exists in the Team Directory', false, `Dropped \"${secondaryName}\": not in the sheet, or the same as the main team.`);\n  }\n}\n\n// 3. Severity: not below the derived hint, at most one level above it.\nconst hintLevel = Math.max(0, LEVELS.indexOf(incident.severity_hint));\nlet agentLevel = LEVELS.indexOf(String(decision.severity ?? '').toLowerCase());\nif (agentLevel < 0) agentLevel = hintLevel;\nconst finalLevel = Math.min(Math.max(agentLevel, hintLevel), hintLevel + 1);\nconst severity = LEVELS[finalLevel];\ncheck(\n  'Severity fits the incident',\n  finalLevel === agentLevel,\n  finalLevel === agentLevel\n    ? `${severity} (derived hint was ${incident.severity_hint}).`\n    : `The agent said ${LEVELS[agentLevel]}; adjusted to ${severity} (the hint was ${incident.severity_hint}, and the agent may raise it by one level at most).`,\n);\n\n// 2 (continued). An email or #channel in the text that is not in the sheet is replaced with the real\n// contact of the team it refers to; if that is unclear and two teams are involved, with a pointer.\nconst invented = [];\nconst teamFor = (contact) => {\n  const wanted = new Set(tokensOf(contact));\n  for (const team of secondary ? [primary, secondary] : [primary]) {\n    const known = new Set([...tokensOf(team.on_call_contact), ...tokensOf(team.escalation_channel), ...tokensOf(team.team)]);\n    if ([...wanted].some((t) => known.has(t))) return team;\n  }\n  return secondary ? null : primary;\n};\nconst keepKnownContacts = (text) =>\n  String(text ?? '')\n    .replace(EMAIL_RE, (email) => {\n      if (knownEmails.has(email.toLowerCase())) return email;\n      invented.push(email);\n      const team = teamFor(email);\n      return team ? team.on_call_contact : 'the on-call contact shown above';\n    })\n    .replace(CHANNEL_RE, (match) => {\n      if (knownChannels.has(match.toLowerCase())) return match;\n      invented.push(match);\n      const team = teamFor(match);\n      return team ? team.escalation_channel : 'the escalation channel shown above';\n    });\n\n// 4. First action vs severity (and it must say where to escalate).\nconst rule = ACTION_RULES[severity];\nlet firstAction = keepKnownContacts(decision.first_action).trim();\nlet reasoning = keepKnownContacts(decision.reasoning).trim();\nif (teamReplaced) {\n  firstAction = rule.standard(primary);\n  reasoning = `No team in the directory clearly matches the agent's suggestion (\"${decision.primary_team || 'none'}\"), so this goes to ${primary.team}, the catch-all team.`;\n  check('First action fits the severity', false, `Replaced the agent's first action because it named a team that is not in the sheet.`);\n} else if (firstAction && rule.ok(firstAction)) {\n  check('First action fits the severity', true, `Appropriate for ${severity.toUpperCase()} severity.`);\n} else {\n  const original = firstAction || '(none given)';\n  firstAction = rule.standard(primary);\n  check(\n    'First action fits the severity',\n    false,\n    `\"${original}\" did not fit ${severity.toUpperCase()} severity; replaced with the standard ${severity}-severity action.`,\n  );\n}\nif (severity !== 'low' && !firstAction.includes(primary.escalation_channel) && !firstAction.includes(primary.on_call_contact)) {\n  firstAction = `${firstAction} Escalation channel: ${primary.escalation_channel}; on-call: ${primary.on_call_contact}.`;\n  check('First action says where to escalate', false, \"Added the team's escalation channel and on-call contact.\");\n}\ncheck(\n  'Contacts in the text come from the Team Directory',\n  invented.length === 0,\n  invented.length === 0\n    ? 'Every email address and channel mentioned is in the sheet.'\n    : `Replaced contact details that are not in the sheet: ${[...new Set(invented)].join(', ')}.`,\n);\n\n// 5. Tone vs urgency, and a customer message that fits.\nconst urgency = incident.urgency in TONES_FOR_URGENCY ? incident.urgency : 'ongoing';\nconst article = /^[aeiou]/.test(urgency) ? 'an' : 'a';\nlet tone = String(decision.tone ?? '').toLowerCase();\nlet allowed = TONES_FOR_URGENCY[urgency];\nif (severity === 'high') allowed = allowed.filter((t) => t !== 'calm');\nif (allowed.includes(tone)) {\n  check('Tone fits the urgency', true, `\"${tone}\" suits ${article} ${urgency} incident.`);\n} else {\n  const original = tone || '(none given)';\n  tone = allowed[0];\n  check('Tone fits the urgency', false, `\"${original}\" didn't suit ${article} ${urgency}, ${severity}-severity incident; set to \"${tone}\".`);\n}\n\nlet customerUpdate = String(decision.customer_update ?? '').trim();\nconst customerProblems = [];\nif (!customerUpdate) customerProblems.push('it was empty');\nif (HAS_EMAIL.test(customerUpdate) || HAS_CHANNEL.test(customerUpdate)) customerProblems.push('it named internal contacts');\nif (severity === 'high' && PLAYED_DOWN.test(customerUpdate)) customerProblems.push('it played down a high-severity problem');\nif (customerProblems.length) {\n  customerUpdate = STANDARD_CUSTOMER_UPDATE;\n  check('Customer message fits', false, `Replaced the customer message because ${customerProblems.join(' and ')}.`);\n}\nif (urgency === 'prolonged' && !/\\b(sorry|apolog\\w*)\\b/i.test(customerUpdate)) {\n  customerUpdate = `We're sorry this is taking a while. ${customerUpdate}`;\n  check('Customer message apologises for the wait', false, 'Added an apology because the incident has been going on for over an hour.');\n}\n\nreturn [\n  {\n    json: {\n      severity,\n      severity_reason: incident.severity_reason,\n      urgency,\n      urgency_reason: incident.urgency_reason,\n      minutes_since_start: incident.minutes_since_start,\n      primary,\n      secondary,\n      first_action: firstAction,\n      customer_update: customerUpdate,\n      tone,\n      reasoning,\n      checks,\n      adjusted: checks.some((c) => !c.passed),\n      redaction: incident.redaction ?? { total: 0 },\n    },\n  },\n];\n"
+      }
+    },
+    {
+      "id": "b0f0a7f2-0000-4000-8000-000000000011",
+      "name": "Front-Desk Summary",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        720,
+        0
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "// n8n Code node: \"Front-Desk Summary\"   (mode: Run Once for All Items)\n//\n// Turns the validated decision into something a non-technical front-desk agent can read and act on\n// in under 30 seconds: a short text summary (field \"summary\") plus the same facts as labelled fields.\n\nconst ICON = { high: '🔴', medium: '🟠', low: '🟢' };\nconst TONE_TEXT = {\n  calm: 'Calm and factual: say what customers report and that the team has been told.',\n  firm: 'Firm: ask the team to confirm who owns it right now.',\n  urgent: 'Urgent: say how long it has been going on and ask for an immediate response.',\n};\nconst PII_LABELS = {\n  email: ['email address', 'email addresses'],\n  phone: ['phone number', 'phone numbers'],\n  card: ['card number', 'card numbers'],\n  number: ['long number', 'long numbers'],\n  secret: ['key, token or password', 'keys, tokens or passwords'],\n};\n\nfunction minutesText(minutes) {\n  if (minutes === null || minutes === undefined) return 'start time unknown';\n  if (minutes < 60) return `${minutes} min since the first report`;\n  const hours = Math.floor(minutes / 60);\n  const rest = minutes % 60;\n  return `${hours} h ${rest ? `${rest} min ` : ''}since the first report`;\n}\n\nconst d = $input.first().json;\nconst severity = String(d.severity).toUpperCase();\nconst urgency = String(d.urgency).toUpperCase();\nconst header = `${ICON[d.severity] ?? '⚪'} ${severity} severity · ${urgency} (${minutesText(d.minutes_since_start)})`;\n\nconst contactLine = `${d.primary.team}: on-call ${d.primary.on_call_contact}, channel ${d.primary.escalation_channel}`;\nconst alsoLine = d.secondary\n  ? `${d.secondary.team}: on-call ${d.secondary.on_call_contact}, channel ${d.secondary.escalation_channel}`\n  : 'No other team needed';\n\nconst failed = d.checks.filter((c) => !c.passed);\nconst checksLine = failed.length\n  ? `⚠ Adjusted by the checks: ${failed.map((c) => c.note).join(' ')}`\n  : '✔ Team and contacts match the Team Directory · ✔ first action fits the severity · ✔ tone fits the urgency';\n\nconst removed = Object.entries(PII_LABELS)\n  .filter(([key]) => (d.redaction?.[key] ?? 0) > 0)\n  .map(([key, [one, many]]) => `${d.redaction[key]} ${d.redaction[key] === 1 ? one : many}`);\nconst privacyLine = removed.length\n  ? `🔒 ${removed.join(', ')} removed from the report before the AI saw it.`\n  : '🔒 No personal or secret details were found in the report.';\n\nconst lines = [\n  header,\n  '',\n  `CONTACT:  ${d.primary.team}`,\n  `   On-call:            ${d.primary.on_call_contact}`,\n  `   Escalation channel: ${d.primary.escalation_channel}`,\n];\nif (d.secondary) {\n  lines.push(\n    `ALSO CONTACT:  ${d.secondary.team}`,\n    `   On-call:            ${d.secondary.on_call_contact}`,\n    `   Escalation channel: ${d.secondary.escalation_channel}`,\n  );\n}\nlines.push(\n  '',\n  `DO THIS FIRST:  ${d.first_action}`,\n  `HOW TO SOUND:  ${TONE_TEXT[d.tone] ?? d.tone}`,\n  `TELL CUSTOMERS:  \"${d.customer_update}\"`,\n  `WHY:  ${d.reasoning || d.primary.owns}`,\n  '',\n  checksLine,\n  privacyLine,\n);\n\nreturn [\n  {\n    json: {\n      summary: lines.join('\\n'),\n      Severity: `${severity} (${d.severity_reason})`,\n      Urgency: `${urgency} (${d.urgency_reason})`,\n      'Team to contact': contactLine,\n      'Also contact': alsoLine,\n      'Do this first': d.first_action,\n      'How to sound': TONE_TEXT[d.tone] ?? d.tone,\n      'Tell customers': d.customer_update,\n      Why: d.reasoning || d.primary.owns,\n      Checks: failed.length ? failed.map((c) => `${c.check}: ${c.note}`).join(' | ') : 'All checks passed',\n      Privacy: privacyLine,\n    },\n  },\n];\n"
+      }
+    }
+  ],
+  "connections": {
+    "When clicking 'Execute workflow'": {
+      "main": [
+        [
+          {
+            "node": "Incident Input",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Incident Input": {
+      "main": [
+        [
+          {
+            "node": "Redact Sensitive Text",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Redact Sensitive Text": {
+      "main": [
+        [
+          {
+            "node": "Enrich Context",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Enrich Context": {
+      "main": [
+        [
+          {
+            "node": "Incident Routing Agent",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Incident Routing Agent": {
+      "main": [
+        [
+          {
+            "node": "Read Team Directory",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read Team Directory": {
+      "main": [
+        [
+          {
+            "node": "Validate Decision",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Validate Decision": {
+      "main": [
+        [
+          {
+            "node": "Front-Desk Summary",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Claude Opus 5.5": {
+      "ai_languageModel": [
+        [
+          {
+            "node": "Incident Routing Agent",
+            "type": "ai_languageModel",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Team Directory": {
+      "ai_tool": [
+        [
+          {
+            "node": "Incident Routing Agent",
+            "type": "ai_tool",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Structured Output Parser": {
+      "ai_outputParser": [
+        [
+          {
+            "node": "Incident Routing Agent",
+            "type": "ai_outputParser",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "pinData": {},
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "active": false,
+  "tags": [],
+  "meta": {
+    "templateCredsSetupCompleted": false
+  }
+}

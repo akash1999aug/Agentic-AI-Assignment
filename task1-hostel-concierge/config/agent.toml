@@ -1,0 +1,36 @@
+# Sunrise Hostel concierge - runtime configuration.
+# This one file is read by BOTH the agent host (the loop in agent.py) and the MCP server (mcp_server.py).
+
+[agent]
+# Claude model id. Override per run with --model or the ANTHROPIC_MODEL environment variable.
+# The request uses adaptive thinking + effort, so use a current model (Opus 5.5, Sonnet 5.5, Fable 5.x).
+model = "claude-opus-5-5"
+# Thinking depth for Claude Opus 5.5: low | medium | high | xhigh | max (the API default is medium; set explicitly).
+effort = "medium"
+# Upper bound per model call. Thinking counts toward it, so leave headroom.
+max_tokens = 16000
+# STEP LIMIT: the maximum number of tool-using loop iterations for one guest request.
+# When the model still wants a tool after this many iterations, the loop stops with a clear message.
+max_tool_iterations = 5
+# Ask Claude for summarised thinking and show it (dimmed) in the live trace.
+show_thinking = true
+# If Claude's safety classifiers decline a request, let the API retry it on a fallback model
+# (beta "server-side-fallback-2026-07-01", fallbacks = "default").
+refusal_fallback = true
+# Seconds to wait for one MCP tool call before giving up.
+tool_timeout_seconds = 20
+
+[approval]
+# Tools listed here PAUSE the agent loop: the guest is shown the proposed action and must approve
+# or reject it before anything changes. Enforced in code by the host (agent.py) and re-checked by
+# the MCP server, which refuses to commit a change without a matching approval.
+require_approval = ["update_booking_status"]
+
+[clock]
+# Fixed "now" (hostel local time) so the demo and the saved traces are reproducible with the mock data.
+# Set to "" to use the real system clock instead.
+now = "2026-11-30T10:00"
+
+[data]
+# Mock guests and bookings, relative to the project folder (the folder that contains config/).
+bookings_file = "data/bookings.json"

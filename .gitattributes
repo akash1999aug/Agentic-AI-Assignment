@@ -1,0 +1,9 @@
+# Keep LF line endings in the repository and in checkouts, so the n8n workflow export, the Code-node
+# sources and the tests stay byte-identical on Windows and elsewhere.
+* text=auto eol=lf
+
+*.pdf binary
+*.png binary
+*.jpg binary
+*.gif binary
+*.mp4 binary

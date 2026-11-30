@@ -1,0 +1,46 @@
+{
+  "hostel": "Sunrise Hostel",
+  "note": "Fictional mock data for the NAGP Agentic-AI assignment. Dates are hostel local time; 'now' for the demo is set in config/agent.toml.",
+  "guests": [
+    {
+      "guest_id": "G-1001",
+      "name": "Aarav Mehta",
+      "room": "305",
+      "check_in_date": "2026-11-28",
+      "checkout_date": "2026-12-03",
+      "status": "checked-in"
+    },
+    {
+      "guest_id": "G-1002",
+      "name": "Sofia Lindqvist",
+      "room": "204",
+      "check_in_date": "2026-11-29",
+      "checkout_date": "2026-12-02",
+      "status": "checked-in"
+    },
+    {
+      "guest_id": "G-1003",
+      "name": "Kenji Watanabe",
+      "room": "112",
+      "check_in_date": "2026-12-02",
+      "checkout_date": "2026-12-06",
+      "status": "booked"
+    },
+    {
+      "guest_id": "G-1004",
+      "name": "Maria Okafor",
+      "room": "410",
+      "check_in_date": "2026-11-24",
+      "checkout_date": "2026-11-29",
+      "status": "checked-out"
+    },
+    {
+      "guest_id": "G-1005",
+      "name": "Liam O'Brien",
+      "room": "118",
+      "check_in_date": "2026-11-30",
+      "checkout_date": "2026-12-04",
+      "status": "booked"
+    }
+  ]
+}
