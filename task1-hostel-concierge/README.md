@@ -60,6 +60,12 @@ $env:ANTHROPIC_API_KEY = "sk-ant-..."     # (bash: export ANTHROPIC_API_KEY=sk-a
 If you don't use uv: `python -m venv .venv`, activate it, then `pip install -e . pytest`. Run the same
 commands below without `uv run`.
 
+**Windows: keep the folder path short.** The `anthropic` package has very long file names. If the path
+to `task1-hostel-concierge` is longer than about 95 characters and Windows long paths are off, `uv sync`
+still succeeds, but Python then fails with `ModuleNotFoundError: No module named 'anthropic.types.beta…'`.
+Clone to a short folder such as `C:\src\Agentic-AI-Assignment`, or
+[turn on long paths](https://learn.microsoft.com/windows/win32/fileio/maximum-file-path-limitation).
+
 ## Run it
 
 ```powershell
