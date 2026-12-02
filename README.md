@@ -1,7 +1,7 @@
 # NAGP Agentic-AI Assignment: Band 2 & 3.1
 
-The brief is [Assignment Band 2 & 3.1.pdf](Assignment%20Band%202%20%26%203.1.pdf). Both tasks use **Claude**
-(Anthropic) as the model.
+The brief is the NAGP document *Assignment Band 2 & 3.1* (not included in this repository). Both tasks
+use **Claude** (Anthropic) as the model.
 
 | Folder | What it is |
 |---|---|

@@ -19,6 +19,9 @@ execute-output.txt
 .env.*
 !.env.example
 
+# The assignment brief stays local; it is not published with the code
+/Assignment Band 2 & 3.1.pdf
+
 # OS / editor
 .DS_Store
 Thumbs.db
